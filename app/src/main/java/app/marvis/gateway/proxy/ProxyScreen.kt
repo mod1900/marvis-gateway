@@ -400,11 +400,15 @@ private fun AccountCard(
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                         )
+                        val activeInvalid = state.accounts.any { it.active && it.invalid }
                         Text(
-                            "${account.account.loginType.label} · ${account.account.maskedOpenid()}" +
-                                if (state.accounts.size > 1) " · 共 ${state.accounts.size} 个账号" else "",
+                            "${account.account.loginType.label} · ${account.account.maskedOpenid()}" + when {
+                                activeInvalid -> " · 登录已失效，请点右上角重新登录"
+                                state.accounts.size > 1 -> " · 共 ${state.accounts.size} 个账号"
+                                else -> ""
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (activeInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     TextButton(onClick = { showSwitcher = true }) {

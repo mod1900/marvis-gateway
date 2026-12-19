@@ -62,6 +62,25 @@ class MarvisAuthTest {
         assertTrue(recorded.path!!.contains("state=12.5"))
         assertEquals(guid, recorded.getHeader("Ual-Access-Guid"))
         assertTrue(recorded.getHeader("User-Agent")!!.contains("Marvis/"))
+        // 登录兑换要带齐设备头，且 guid 必须是本次登录专属的那一枚（多账号各自独立，避免顶号）
+        assertEquals(guid, recorded.getHeader("X-Device-GUID"))
+        assertEquals("6", recorded.getHeader("Ual-Access-Login-Type"))
+        assertEquals("1000", recorded.getHeader("Marvis-Protocol-Version"))
+        assertNotNull(recorded.getHeader("Ual-Access-Requestid"))
+        val ext = recorded.getHeader("Ual-Access-MarvisExt")!!
+        assertTrue(ext.contains("\"guid\":\"$guid\""))
+        assertTrue(ext.contains("\"clientVersion\""))
+        assertTrue(ext.contains("\"uskey\""))
+        assertTrue(!ext.contains(" "))
+    }
+
+    @Test
+    fun `newGuid returns a fresh 32 hex client instance id each time`() {
+        val first = auth.newGuid()
+        val second = auth.newGuid()
+        assertEquals(32, first.length)
+        assertTrue(first.matches(Regex("[0-9a-f]{32}")))
+        assertTrue(first != second)
     }
 
     @Test

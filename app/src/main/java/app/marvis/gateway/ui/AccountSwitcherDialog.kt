@@ -62,7 +62,7 @@ fun AccountSwitcherDialog(
                     Column(Modifier.weight(1f)) {
                         Text("账号", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "同一时间只有一个当前账号，切换后新请求立即生效，不用重启服务",
+                            "每个账号有独立的设备标识（guid），互不顶号；同一时间只有一个当前账号，切换后新请求立即生效，不用重启服务",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -84,6 +84,10 @@ fun AccountSwitcherDialog(
                                 onDismiss()
                             },
                             onRemove = { pendingRemove = saved },
+                            onRelogin = {
+                                onDismiss()
+                                onLogin(saved.account.loginType)
+                            },
                         )
                     }
                 }
@@ -125,7 +129,7 @@ fun AccountSwitcherDialog(
             text = {
                 Text(
                     if (target.active) {
-                        "将退出 $name（${target.account.maskedOpenid()}）。如果还有别已保存的账号，会自动切换到下一个；该账号的登录态会从本机删除。"
+                        "将退出 $name（${target.account.maskedOpenid()}）。如果还有其它已保存的账号，会自动切换到下一个；该账号的登录态会从本机删除。"
                     } else {
                         "将从本机删除 $name（${target.account.maskedOpenid()}）的登录态，之后需要重新登录。"
                     },
@@ -149,6 +153,7 @@ private fun AccountRow(
     saved: SavedAccount,
     onSwitch: () -> Unit,
     onRemove: () -> Unit,
+    onRelogin: () -> Unit,
 ) {
     Row(
         Modifier
@@ -182,24 +187,42 @@ private fun AccountRow(
                 maxLines = 1,
             )
             Text(
-                "${saved.account.loginType.label} · ${saved.account.maskedOpenid()}" +
-                    if (saved.expiresAt > 0 && saved.expiresAt < System.currentTimeMillis()) " · 已过期" else "",
+                "${saved.account.loginType.label} · ${saved.account.maskedOpenid()}" + when {
+                    saved.invalid -> " · 登录已失效，需要重新登录"
+                    saved.expiresAt > 0 && saved.expiresAt < System.currentTimeMillis() -> " · 登录态已过期（请求时自动续期）"
+                    else -> ""
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (saved.invalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (saved.active) {
-            Text(
-                "当前",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        } else {
-            Text(
-                "切换",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
+        when {
+            saved.invalid -> {
+                TextButton(
+                    onClick = onRelogin,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        "重新登录",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            saved.active -> {
+                Text(
+                    "当前",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            else -> {
+                Text(
+                    "切换",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
         TextButton(
             onClick = onRemove,

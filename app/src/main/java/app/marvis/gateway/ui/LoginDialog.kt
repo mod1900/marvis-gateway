@@ -71,7 +71,6 @@ private const val DESKTOP_UA =
 @Composable
 fun LoginDialog(
     type: LoginType,
-    guid: String,
     onDismiss: () -> Unit,
     onSuccess: (MarvisTokens) -> Unit,
 ) {
@@ -79,6 +78,10 @@ fun LoginDialog(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val auth = remember { MarvisAuth() }
+    // 每次登录都生成一枚独立的 guid（客户端实例 ID）并随账号保存。
+    // 上游把登录态绑在登录时的 guid 上：多个账号共用同一个 guid 登录会互相顶号，
+    // 表现就是「登录了另一个账号，原来那个就被退出」。
+    val guid = remember(type) { auth.newGuid() }
     val state = remember { auth.newState() }
     val authorizeUrl = remember(type, guid) { auth.authorizeUrl(type, guid, state) }
     val handled = remember { AtomicBoolean(false) }
@@ -149,6 +152,10 @@ fun LoginDialog(
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(view, true)
+            // 添加账号时清掉上一次登录残留的 WebView Cookie（QQ / 微信 / Marvis 会话），
+            // 否则授权页可能直接沿用上一个账号，或者拿旧会话去换 code。
+            removeAllCookies(null)
+            flush()
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -208,7 +215,11 @@ fun LoginDialog(
                     Column(Modifier.weight(1f)) {
                         Text("登录 Marvis", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            if (type == LoginType.WECHAT) "微信扫码登录 · 登录态属于你自己的账号" else "QQ 登录 · 登录态属于你自己的账号",
+                            if (type == LoginType.WECHAT) {
+                                "微信扫码登录 · 新账号使用独立设备标识，不影响已保存账号"
+                            } else {
+                                "QQ 登录 · 新账号使用独立设备标识，不影响已保存账号"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

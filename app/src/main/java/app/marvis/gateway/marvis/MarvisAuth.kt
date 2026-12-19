@@ -90,11 +90,31 @@ class MarvisAuth(
             add("code=${encode(code)}")
             if (!state.isNullOrBlank()) add("state=${encode(state)}")
         }.joinToString("&")
+        val ext = buildJsonObject {
+            put("osVersion", MarvisConfig.CLIENT_OS_VERSION)
+            put("guid", guid)
+            // 登录阶段还没有 openid，拿不到账号级 qimei36 和 bus_info；
+            // 与参考实现一致：兑换请求里的 uskey 用同长度的随机字节占位，真实出票只在对话链路做。
+            put("uskey", randomLoginUskey())
+            put("nonce", UUID.randomUUID().toString())
+            put("reqScene", 1)
+            put("taskType", "user")
+            put("clientVersion", MarvisConfig.CLIENT_AGENT_VERSION)
+            put("isIoa", false)
+        }.toString()
         val request = Request.Builder()
             .url("$baseUrl${MarvisConfig.LOGIN_PATH}?$params")
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .header("User-Agent", MarvisConfig.BROWSER_UA)
             .header("Ual-Access-Guid", guid)
+            // 上游很可能在登录时就把 token 绑到当时的设备上下文上（参考实现实测）：
+            // 只发 Ual-Access-Guid 等于告诉上游「这个 token 没有设备」，之后带票请求容易被拦。
+            // 这里带上和对话链路同一套设备头，guid 用本次登录专属的那一枚。
+            .header("X-Device-GUID", guid)
+            .header("Ual-Access-Login-Type", MarvisConfig.CHAT_LOGIN_TYPE)
+            .header("Marvis-Protocol-Version", "1000")
+            .header("Ual-Access-Requestid", UUID.randomUUID().toString())
+            .header("Ual-Access-MarvisExt", ext)
             .get()
             .build()
         client.newCall(request).execute().use { response ->
@@ -446,6 +466,16 @@ class MarvisAuth(
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val random = SecureRandom()
+
+        /** 登录兑换时 MarvisExt 里的占位 uskey 长度（与参考实现 client 形态一致，393 字节随机 → base64）。 */
+        private const val LOGIN_USKEY_BYTES = 393
+
+        private fun randomLoginUskey(): String {
+            val bytes = ByteArray(LOGIN_USKEY_BYTES)
+            random.nextBytes(bytes)
+            return java.util.Base64.getEncoder().encodeToString(bytes)
+        }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

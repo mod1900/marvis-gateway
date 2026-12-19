@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marvis.gateway.marvis.AccountState
-import app.marvis.gateway.marvis.MarvisAccountManager
 import app.marvis.gateway.marvis.QimeiStore
 import app.marvis.gateway.proxy.ProxyLog
 import app.marvis.gateway.proxy.ProxyPhase
@@ -186,7 +185,6 @@ class MainActivity : ComponentActivity() {
                 proxyState.loginType?.let { type ->
                     LoginDialog(
                         type = type,
-                        guid = MarvisAccountManager.get(context).guid(),
                         onDismiss = proxyViewModel::cancelLogin,
                         onSuccess = proxyViewModel::completeLogin,
                     )

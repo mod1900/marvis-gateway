@@ -106,7 +106,7 @@ class ProxyViewModel(application: Application) : AndroidViewModel(application) {
         accounts.signIn(tokens)
         _state.update { it.copy(loginType = null, busy = true, wallet = null) }
         ProxyService.start(getApplication())
-        ProxyLog.info("账号", if (existed) "已刷新 ${tokens.loginType.label} 账号登录态" else "已添加 ${tokens.loginType.label} 账号并设为当前")
+        ProxyLog.info("账号", if (existed) "已刷新 ${tokens.loginType.label} 账号登录态与设备标识" else "已添加 ${tokens.loginType.label} 账号（独立设备标识）并设为当前")
         viewModelScope.launch {
             runCatching { accounts.enrichProfile() }
             runCatching { refreshWallet() }
@@ -125,8 +125,15 @@ class ProxyViewModel(application: Application) : AndroidViewModel(application) {
         if (!accounts.switchTo(openid)) return
         val account = accounts.account()
         val name = account?.nickname ?: "${account?.loginType?.label ?: ""} 账号"
-        ProxyLog.info("账号", "已切换到 $name")
-        _state.update { it.copy(wallet = null, probe = null, message = "已切换到 $name") }
+        val invalid = accounts.isInvalid(openid)
+        ProxyLog.info("账号", if (invalid) "已切换到 $name（登录已失效，需要重新登录）" else "已切换到 $name")
+        _state.update {
+            it.copy(
+                wallet = null,
+                probe = null,
+                message = if (invalid) "已切换到 $name，但该账号登录已失效，请重新登录" else "已切换到 $name",
+            )
+        }
     }
 
     /** 从账号列表移除指定账号；删的是当前账号时由管理器自动切到下一个。 */

@@ -26,6 +26,8 @@ data class SavedAccount(
     val account: MarvisAccount,
     val expiresAt: Long,
     val active: Boolean,
+    /** 续期 / 刷新被上游判定为登录失效（-107 / -101），保留在列表里等用户重新登录。 */
+    val invalid: Boolean = false,
 ) {
     val openid: String get() = account.openid
 }
@@ -47,6 +49,7 @@ class MarvisAccountManager private constructor(context: Context) {
         val expiresAt: Long,
         val access: String,
         val refresh: String,
+        val invalid: Boolean = false,
     )
 
     @Serializable
@@ -59,6 +62,7 @@ class MarvisAccountManager private constructor(context: Context) {
         val access: String = "",
         val refresh: String = "",
         val expiresAt: Long = 0L,
+        val invalid: Boolean = false,
     )
 
     private val preferences = context.getSharedPreferences("marvis_account", Context.MODE_PRIVATE)
@@ -97,7 +101,7 @@ class MarvisAccountManager private constructor(context: Context) {
                 records[openid] = Record(
                     account = MarvisAccount(
                         openid = openid,
-                        guid = stored.guid.ifBlank { guid() },
+                        guid = stored.guid.ifBlank { legacyGuid() },
                         loginType = runCatching { LoginType.valueOf(stored.loginType) }.getOrDefault(LoginType.QQ),
                         nickname = stored.nickname,
                         avatar = stored.avatar,
@@ -105,6 +109,7 @@ class MarvisAccountManager private constructor(context: Context) {
                     expiresAt = stored.expiresAt,
                     access = cipher.decrypt(stored.access),
                     refresh = cipher.decrypt(stored.refresh),
+                    invalid = stored.invalid,
                 )
             }
             order.retainAll(records.keys)
@@ -120,8 +125,14 @@ class MarvisAccountManager private constructor(context: Context) {
         publishList()
     }
 
-    /** 设备标识：QQ / 微信换取登录态、模型请求都要用，同一个账号必须始终一致。 */
-    fun guid(): String {
+    /**
+     * 旧版（2.5.x 及 0.0.1）的全局设备标识，仅用于把老的 QQ / 微信登录态迁移成账号记录。
+     *
+     * 新登录不再使用它：上游会把登录态绑定到「登录时用的 guid（客户端实例 ID）」上，
+     * 多个账号共用一个 guid 登录会互相顶号。现在每次登录都由 [MarvisAuth.newGuid] 生成
+     * 一枚独立的 guid，跟着账号一起保存，之后刷新、对话、出票都用这个账号自己的 guid。
+     */
+    fun legacyGuid(): String {
         val saved = preferences.getString("guid", null)?.takeIf { it.length == 32 }
         if (saved != null) return saved
         val created = auth.newGuid()
@@ -149,7 +160,7 @@ class MarvisAccountManager private constructor(context: Context) {
             val existing = records[tokens.openid]
             val account = MarvisAccount(
                 openid = tokens.openid,
-                guid = tokens.guid.ifBlank { existing?.account?.guid ?: guid() },
+                guid = tokens.guid.ifBlank { existing?.account?.guid ?: legacyGuid() },
                 loginType = tokens.loginType,
                 nickname = tokens.nickname ?: existing?.account?.nickname,
                 avatar = tokens.avatar ?: existing?.account?.avatar,
@@ -159,6 +170,7 @@ class MarvisAccountManager private constructor(context: Context) {
                 expiresAt = tokens.expiresAt,
                 access = tokens.accessToken,
                 refresh = tokens.refreshToken,
+                invalid = false,
             )
             if (tokens.openid !in order) order.add(tokens.openid)
             activeOpenid = tokens.openid
@@ -224,9 +236,26 @@ class MarvisAccountManager private constructor(context: Context) {
 
     fun isRiskBlocked(openid: String): Boolean = riskRemainingMs(openid) > 0L
 
-    /** 当前账号被风控时，自动切到下一个不在冷却期的已保存账号；没有则返回 null。 */
+    /** 该账号是否已被上游判定登录失效（需要重新登录，不再自动删除）。 */
+    fun isInvalid(openid: String): Boolean = synchronized(lock) { records[openid]?.invalid == true }
+
+    /** 账号续期失败（refresh token 已失效）：保留记录并标记失效，等用户重新登录或移除。 */
+    fun markInvalid(openid: String) {
+        val changed = synchronized(lock) {
+            val rec = records[openid] ?: return@synchronized false
+            if (rec.invalid) return@synchronized false
+            records[openid] = rec.copy(invalid = true, expiresAt = 0L)
+            persistAccount(openid)
+            true
+        }
+        if (changed) publish()
+    }
+
+    /** 当前账号被风控时，自动切到下一个不在冷却期、登录态仍有效的已保存账号；没有则返回 null。 */
     fun switchToNextHealthyAccount(currentOpenid: String): String? {
-        val candidates = synchronized(lock) { order.filter { it != currentOpenid && records.containsKey(it) } }
+        val candidates = synchronized(lock) {
+            order.filter { it != currentOpenid && records[it]?.invalid != true }
+        }
         val next = candidates.firstOrNull { !isRiskBlocked(it) } ?: return null
         return if (switchTo(next)) next else null
     }
@@ -268,11 +297,11 @@ class MarvisAccountManager private constructor(context: Context) {
         refreshMutex.withLock {
             val rec = synchronized(lock) { activeOpenid?.let { records[it] } }
                 ?: throw MarvisAuthException("请先登录 Marvis 账号", fatal = false)
-            if (rec.access.isNotBlank() && rec.expiresAt - System.currentTimeMillis() > 5 * 60_000L) {
+            if (!rec.invalid && rec.access.isNotBlank() && rec.expiresAt - System.currentTimeMillis() > 5 * 60_000L) {
                 return@withLock rec.access
             }
             if (rec.refresh.isBlank()) {
-                remove(rec.account.openid)
+                markInvalid(rec.account.openid)
                 throw MarvisAuthException("登录已失效，请重新登录", fatal = true)
             }
             try {
@@ -284,6 +313,7 @@ class MarvisAccountManager private constructor(context: Context) {
                             access = refreshed.accessToken,
                             refresh = refreshed.refreshToken,
                             expiresAt = refreshed.expiresAt,
+                            invalid = false,
                         )
                         persistAccount(rec.account.openid)
                     }
@@ -292,7 +322,8 @@ class MarvisAccountManager private constructor(context: Context) {
                 refreshed.accessToken
             } catch (error: MarvisAuthException) {
                 if (error.fatal) {
-                    remove(rec.account.openid)
+                    // 不再静默删掉账号：保留在账号列表里标成「登录已失效」，用户可以重新登录或手动移除。
+                    markInvalid(rec.account.openid)
                     throw MarvisAuthException("登录已失效，请重新登录", fatal = true)
                 }
                 _state.value = AccountState.Error(error.message ?: "续期失败")
@@ -331,7 +362,7 @@ class MarvisAccountManager private constructor(context: Context) {
         _accountList.value = synchronized(lock) {
             val active = activeOpenid
             order.mapNotNull { id ->
-                records[id]?.let { rec -> SavedAccount(rec.account, rec.expiresAt, id == active) }
+                records[id]?.let { rec -> SavedAccount(rec.account, rec.expiresAt, id == active, rec.invalid) }
             }
         }
     }
@@ -349,6 +380,7 @@ class MarvisAccountManager private constructor(context: Context) {
             access = cipher.encrypt(rec.access),
             refresh = cipher.encrypt(rec.refresh),
             expiresAt = rec.expiresAt,
+            invalid = rec.invalid,
         )
         preferences.edit().putString(recordKey(openid), json.encodeToString(stored)).apply()
     }
@@ -375,6 +407,7 @@ class MarvisAccountManager private constructor(context: Context) {
         val openid = preferences.getString("openid", null)?.takeIf { it.isNotBlank() } ?: return
         val stored = StoredAccount(
             openid = openid,
+            // 迁移过来的账号保留原来的全局 guid（它就是该账号登录时用的设备标识）
             guid = preferences.getString("guid", null)?.takeIf { it.length == 32 } ?: auth.newGuid(),
             loginType = runCatching {
                 LoginType.valueOf(preferences.getString("login_type", LoginType.QQ.name) ?: LoginType.QQ.name)
